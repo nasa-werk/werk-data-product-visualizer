@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trees and buildings over NAIP</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10.10.0/ol.css">
+  <script src="https://cdn.jsdelivr.net/npm/ol@10.10.0/dist/ol.js"></script>
+  <!-- reads map tiles from a PMTiles file, by range requests like the COGs -->
+  <script src="https://cdn.jsdelivr.net/npm/pmtiles@4.3.0/dist/pmtiles.js"></script>
+  <style>
+    html, body { margin: 0; height: 100%; font: 14px/1.4 sans-serif; color: #222; }
+    body { display: flex; }
+    /* side panel on the left, a handle to drag its width, the map fills the rest */
+    .side { width: 300px; min-width: 180px; max-width: 70vw; flex: none; box-sizing: border-box; padding: 16px;
+            overflow-y: auto; }
+    .handle { width: 8px; flex: none; cursor: col-resize; background: #ddd; touch-action: none; }
+    .handle:hover, .handle.dragging { background: #999; }
+    #map { flex: 1; min-width: 0; height: 100%; background: #eee; }
+    @media (max-width: 700px) {
+      body { flex-direction: column; }
+      .side { width: 100% !important; max-width: none; max-height: 40%; }
+      .handle { display: none; }
+      #map { height: auto; }
+    }
+    h1 { font-size: 18px; margin: 0 0 12px; }
+    label { display: block; margin: 6px 0; }
+    button { margin: 8px 0; }
+    .key { display: inline-block; width: 12px; height: 12px; border: 2px solid; margin: 0 4px 0 20px; vertical-align: -2px; }
+    #key-building { border-color: #fff; background: rgba(128,128,128,0.7); outline: 1px solid #999; margin-left: 6px; }
+    .hint { color: #555; font-size: 12px; margin: 0 0 8px 20px; }
+    #details h3 { font-size: 14px; margin: 8px 0 2px; }
+    h2 { font-size: 13px; margin: 16px 0 6px; text-transform: uppercase; color: #666; letter-spacing: .04em; }
+    #details table { border-collapse: collapse; width: 100%; margin-bottom: 12px; }
+    #details td { padding: 3px 8px 3px 0; border-bottom: 1px solid #eee; overflow-wrap: anywhere; vertical-align: top; }
+    #details td:first-child { color: #666; }
+    #status { color: #555; font-size: 13px; }
+  </style>
+</head>
+<body>
+<div class="side" id="side">
+  <h1>Trees and buildings over NAIP</h1>
+  <label><input type="checkbox" id="show-crowns" checked> Tree crowns</label>
+  <div><span class="key" id="key-live"></span>Live <span class="key" id="key-dead"></span>Dead</div>
+  <label><input type="checkbox" id="show-buildings" checked> Buildings <span class="key" id="key-building"></span></label>
+  <label><input type="checkbox" id="show-labels" checked> Roads and labels</label>
+  <label><input type="checkbox" id="show-naip" checked> NAIP 2020 imagery</label>
+  <label><input type="checkbox" id="hover" checked> Show details on hover</label>
+  <div class="hint">Click a tree or building to keep its details here. Press Esc or click an empty spot to let go.</div>
+  <label>Go to tile <select id="go"></select></label>
+  <div id="status"></div>
+
+  <h2>Selected</h2>
+  <div id="details"></div>
+</div>
+<div class="handle" id="handle" title="Drag to resize"></div>
+<div id="map"></div>
+<script>
+  // where crowns/ and buildings/ are: "" = next to this page; 04_publish_page.sh puts in the Hugging Face link
+  const DATA = "https://huggingface.co/datasets/djdixon2/naip-viewer-data/resolve/main/";
+  // crowns/<tile>.pmtiles and buildings/<tile>.pmtiles, made by 01_convert.sh; tiles.json lists the tiles:
+  // each one's layers, extent and starting point (longitude, latitude)
+  const FIRST_TILE = "h04v05s01";          // the page opens here
+  const MIN_ZOOM = 13, MAX_ZOOM = 16;      // the zooms stored in the files; closer views enlarge zoom 16
+  const CROWN_MIN_ZOOM = 14;               // 5.5 million crowns at zoom 13 used 3.7 GB of browser memory
+  // live_status: 1 = live, 0 = dead
+  const STATUS = { 1: { name: "Live", color: "#00e640" }, 0: { name: "Dead", color: "#ff8c00" } };
+  // the fields of each layer, in order; every one is listed, and one with no value shows "no data" (empty values are
+  // not stored)
+  const CROWN_FIELDS = ["live_status", "detection_confidence_score", "crown_area_m2", "height_m_max_prior",
+                        "height_m_mean_prior", "height_m_max_current", "height_m_mean_current"];
+  const BUILDING_FIELDS = ["tile", "area_sqm", "lidar_year", "height_min_m", "height_max_m", "height_mean_m",
+                           "height_var_m2", "volume_area_m3", "volume_integral_m3"];
+
+
+  // NAIP and the road and place names, from the same places as quick-viz
+  const esri = (service) => new ol.layer.Tile({ source: new ol.source.XYZ({
+    url: `https://server.arcgisonline.com/ArcGIS/rest/services/${service}/MapServer/tile/{z}/{y}/{x}`,
+    attributions: "Basemap: Esri, Maxar, Earthstar Geographics",
+    maxZoom: 19,
+  }) });
+  const labels = new ol.layer.Group({ layers: [
+    esri("Reference/World_Transportation"), esri("Reference/World_Boundaries_and_Places"),
+  ] });
+  const naip = new ol.layer.Tile({
+    source: new ol.source.TileArcGISRest({
+      url: "https://gis.wildlife.ca.gov/images/rest/services/Base_Remote_Sensing/NAIP_2020/ImageServer",
+      params: { FORMAT: "jpgpng" },
+      attributions: "NAIP 2020, CDFW",
+    }),
+  });
+
+  const status = document.getElementById("status");
+  const mvt = new ol.format.MVT();
+  let loadError = "";
+  const selectedStyle = new ol.style.Style({
+    fill: new ol.style.Fill({ color: "rgba(0,229,255,0.35)" }),
+    stroke: new ol.style.Stroke({ color: "#00e5ff", width: 2.5 }),
+  });
+
+  // one layer of one tile, from a PMTiles file: each map tile is read from the file when it comes into view
+  //   firstZoom       the layer shows from this zoom in
+  //   title, fields   what the panel shows for a clicked feature
+  //   idRow           the panel's first row, made from the tile and the feature's number; leave out for none
+  //   group, highlights   the map layers of every open tile
+  function pmtilesLayer(kind, tileName) {
+    const { firstZoom, style } = kind;
+    const url = `${kind.folder}/${tileName}.pmtiles`;
+    const file = new pmtiles.PMTiles(new URL(DATA + url, location.href).href);
+    const source = new ol.source.VectorTile({
+      format: mvt,
+      tileGrid: ol.tilegrid.createXYZ({ minZoom: firstZoom, maxZoom: MAX_ZOOM, tileSize: 256 }),
+      tileUrlFunction: (c) => c.join("/"),
+      tileLoadFunction: (tile, zxy) => {
+        tile.setLoader(async (extent, resolution, projection) => {
+          try {
+            const t = await file.getZxy(...zxy.split("/").map(Number));
+            tile.setFeatures(t ? mvt.readFeatures(t.data, { extent, featureProjection: projection }) : []);
+          } catch (err) {
+            console.error(err);
+            loadError = `${url} failed to load: ${err.message ?? err}`;
+            tile.setState(3);                // 3 = error
+            showStatus();
+          }
+        });
+      },
+    });
+    // a layer shows only above its minZoom, so this is just under firstZoom
+    const minZoom = firstZoom - 0.01;
+    const l = { kind, tileName, file, selected: new Set(), fineTiles: new Map() };
+    l.layer = new ol.layer.VectorTile({ source, minZoom, style });
+    // the selected features, drawn again on top; the ID also finds the rest of a feature cut by a map tile edge
+    l.highlight = new ol.layer.VectorTile({
+      source, minZoom, renderMode: "vector",
+      style: (f) => (l.selected.has(f.getId()) ? selectedStyle : null),
+    });
+    return l;
+  }
+
+  // for example, h04v05s01_00000001
+  const featureId = (tileName, id) => `${tileName}_${String(id).padStart(8, "0")}`;
+
+  // outlines are thinner when the features are smaller on screen
+  const lineWidth = (resolution) => {
+    const zoom = map.getView().getZoomForResolution(resolution);
+    return zoom >= 15.5 ? 1.25 : zoom >= 14.5 ? 0.9 : 0.6;
+  };
+
+  // the invisible fill lets a click find a crown from anywhere inside it, not only on its outline
+  const noFill = new ol.style.Fill({ color: "rgba(0,0,0,0)" });
+  const crownStyles = {};
+  const crowns = {
+    folder: "crowns",
+    group: new ol.layer.Group(),
+    highlights: new ol.layer.Group(),
+    firstZoom: CROWN_MIN_ZOOM,
+    title: "Tree crown",
+    fields: CROWN_FIELDS,
+    idRow: (tileName, id) => ["tree_id", featureId(tileName, id)],
+    style: (f, resolution) => {
+      const width = lineWidth(resolution);
+      const color = STATUS[f.get("live_status")]?.color ?? "#ffffff";   // white: no status
+      return crownStyles[color + width] ??= new ol.style.Style({
+        fill: noFill, stroke: new ol.style.Stroke({ color, width }),
+      });
+    },
+  };
+
+  // buildings: gray fill at 70% opacity, white outline
+  const buildingFill = new ol.style.Fill({ color: "rgba(128,128,128,0.7)" });
+  const buildingStyles = {};
+  const buildings = {
+    folder: "buildings",
+    group: new ol.layer.Group(),
+    highlights: new ol.layer.Group(),
+    firstZoom: MIN_ZOOM,
+    title: "Building",
+    fields: BUILDING_FIELDS,
+    // not in the source file: made here from the building's row number in its GeoJSON (from 1)
+    idRow: (tileName, id) => ["building_id (row number)", featureId(tileName, id)],
+    style: (f, resolution) => {
+      const width = lineWidth(resolution);
+      return buildingStyles[width] ??= new ol.style.Style({
+        fill: buildingFill, stroke: new ol.style.Stroke({ color: "#ffffff", width }),
+      });
+    },
+  };
+  const kinds = [crowns, buildings];         // in the order the panel lists them
+  let layers = [];                           // the layers of the tiles in view, in that order
+
+  // a box around each tile, to find them when zoomed out
+  const box = new ol.layer.Vector({
+    source: new ol.source.Vector(),
+    maxZoom: MIN_ZOOM - 0.01,
+    style: new ol.style.Style({ stroke: new ol.style.Stroke({ color: "#ffe600", width: 2 }) }),
+  });
+
+  const map = new ol.Map({
+    target: "map",
+    // trees are drawn over buildings
+    layers: [naip, buildings.group, crowns.group, buildings.highlights, crowns.highlights, box, labels],
+    view: new ol.View({ center: ol.proj.fromLonLat([-119.5, 37.3]), zoom: 6, maxZoom: 21 }),
+  });
+
+  // open the layers of the tiles in view, and remove those of the other tiles to free their memory
+  let tiles = [];
+  function updateTiles() {
+    const view = map.getView();
+    const shown = view.calculateExtent(map.getSize());
+    for (const t of tiles) {
+      for (const kind of kinds) {
+        const want = t.layers.includes(kind.folder) && view.getZoom() >= kind.firstZoom - 0.01 &&
+                     ol.extent.intersects(t.extent, shown);
+        const open = layers.find((l) => l.tileName === t.tile && l.kind === kind);
+        if (want && !open) {
+          const l = pmtilesLayer(kind, t.tile);
+          kind.group.getLayers().push(l.layer);
+          kind.highlights.getLayers().push(l.highlight);
+          layers.push(l);
+        } else if (open && !want) {
+          if (open.selected.size) clearSelection();
+          kind.group.getLayers().remove(open.layer);
+          kind.highlights.getLayers().remove(open.highlight);
+          for (const x of [open.layer, open.highlight, open.layer.getSource()]) x.dispose();
+          layers = layers.filter((l) => l !== open);
+        }
+      }
+    }
+    layers.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
+  }
+  const go = document.getElementById("go");
+  function goTo(name) {
+    const t = tiles.find((x) => x.tile === name);
+    if (!t) return;
+    go.value = name;
+    map.getView().setCenter(ol.proj.fromLonLat(t.start));
+    map.getView().setZoom(17);
+  }
+  go.onchange = () => goTo(go.value);
+
+  fetch("tiles.json", { cache: "no-store" }).then((r) => {
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    return r.json();
+  }).then((list) => {
+    for (const t of list) {
+      t.extent = ol.proj.transformExtent(t.extent, "EPSG:4326", "EPSG:3857");
+      box.getSource().addFeature(new ol.Feature(ol.geom.Polygon.fromExtent(t.extent)));
+      go.add(new Option(`${t.tile} (${t.layers.map((x) => (x === "crowns" ? "trees" : x)).join(", ")})`, t.tile));
+    }
+    tiles = list;
+    goTo(tiles.some((t) => t.tile === FIRST_TILE) ? FIRST_TILE : tiles[0]?.tile);
+    updateTiles();
+    map.on("moveend", updateTiles);
+  }).catch((err) => { loadError = `Could not load tiles.json: ${err.message}`; showStatus(); });
+
+  function showStatus() {
+    const zoom = map.getView().getZoom();
+    status.textContent = loadError || `Zoom ${zoom.toFixed(1)}` +
+      (zoom < MIN_ZOOM - 0.01 ? ": zoom in to a yellow box to see its trees and buildings"
+        : zoom < CROWN_MIN_ZOOM - 0.01 ? ": zoom in to see the trees" : "");
+  }
+  map.on("moveend", showStatus);
+
+  // hover (when its box is checked) or click: the features under the mouse are highlighted, and all their fields are
+  // listed in the panel; after a click on a feature, hovering changes nothing until Esc or a click on an empty spot
+  const details = document.getElementById("details");
+  const hoverBox = document.getElementById("hover");
+  let pinned = false;
+  let selections = 0;                        // counts the selections, to ignore one still being read when the next starts
+
+  const fineGrid = ol.tilegrid.createXYZ({ minZoom: MAX_ZOOM, maxZoom: MAX_ZOOM, tileSize: 256 });
+  // every feature (with all its fields) of a layer's zoom 16 map tile at this place, by ID; the last 4 tiles are kept
+  function readFineTile(l, coordinate) {
+    const zxy = fineGrid.getTileCoordForCoordAndZ(coordinate, MAX_ZOOM);
+    const key = zxy.join("/");
+    if (!l.fineTiles.has(key)) {
+      if (l.fineTiles.size >= 4) l.fineTiles.delete(l.fineTiles.keys().next().value);
+      const read = l.file.getZxy(...zxy).then((t) =>
+        new Map((t ? mvt.readFeatures(t.data) : []).map((f) => [f.getId(), f])));
+      read.catch(() => l.fineTiles.delete(key));   // try again next time
+      l.fineTiles.set(key, read);
+    }
+    return l.fineTiles.get(key);
+  }
+  function featureDetails(l, id, f) {
+    const heading = document.createElement("h3");
+    heading.textContent = l.kind.title;
+    const table = document.createElement("table");
+    const row = (name, value) => {
+      const r = table.insertRow();
+      r.insertCell().textContent = name;
+      r.insertCell().textContent = value;
+    };
+    if (l.kind.idRow) row(...l.kind.idRow(l.tileName, id));
+    if (!f) row("details", "not found, zoom in and click again");
+    else for (const name of l.kind.fields) {
+      const v = f.get(name);
+      row(name, v == null ? "no data" : name === "live_status" ? `${v} (${STATUS[v]?.name ?? "unknown"})` : v);
+    }
+    return [heading, table];
+  }
+  // select the features at this pixel; returns whether there are any
+  function select(pixel, coordinate) {
+    const found = layers.map(() => new Set());   // IDs, so a feature in two map tiles is listed once
+    layers.forEach((l, i) => {
+      map.forEachFeatureAtPixel(pixel, (f) => { found[i].add(f.getId()); }, { layerFilter: (x) => x === l.layer });
+    });
+    const any = found.some((ids) => ids.size);
+    const same = layers.every((l, i) =>
+      l.selected.size === found[i].size && [...found[i]].every((id) => l.selected.has(id)));
+    if (!same) showSelection(found, any, coordinate);
+    return any;
+  }
+  async function showSelection(found, any, coordinate) {
+    const n = ++selections;
+    const now = layers;                      // the open layers, in the same order as found
+    now.forEach((l, i) => {
+      const changed = l.selected.size || found[i].size;
+      l.selected = found[i];
+      if (changed) l.highlight.changed();
+    });
+    if (!any) {
+      details.textContent = `${hoverBox.checked ? "Hover over or click" : "Click"} a tree or building to see its details`;
+      return;
+    }
+    try {
+      const fine = await Promise.all(now.map((l, i) => (found[i].size ? readFineTile(l, coordinate) : new Map())));
+      if (n !== selections) return;          // the selection changed while this was being read
+      details.replaceChildren(...now.flatMap((l, i) =>
+        [...found[i]].flatMap((id) => featureDetails(l, id, fine[i].get(id)))));
+    } catch (err) {
+      console.error(err);
+      if (n === selections) details.textContent = `Could not read the details: ${err.message ?? err}`;
+    }
+  }
+  function clearSelection() {
+    pinned = false;
+    showSelection(layers.map(() => new Set()), false);
+  }
+  clearSelection();
+
+  // hover: at most one lookup per screen redraw
+  let hoverEvent = null;
+  map.on("pointermove", (e) => {
+    if (e.dragging || pinned || !hoverBox.checked) return;
+    if (!hoverEvent) requestAnimationFrame(() => {
+      const last = hoverEvent;
+      hoverEvent = null;
+      if (last && !pinned && hoverBox.checked) select(last.pixel, last.coordinate);
+    });
+    hoverEvent = e;
+  });
+  map.on("click", (e) => {
+    hoverEvent = null;
+    pinned = select(e.pixel, e.coordinate);
+  });
+  hoverBox.onchange = clearSelection;
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") clearSelection(); });
+
+  const onToggle = (id, layer) => {
+    document.getElementById(id).onchange = (e) => layer.setVisible(e.target.checked);
+  };
+  for (const [id, kind] of [["show-crowns", crowns], ["show-buildings", buildings]]) {
+    document.getElementById(id).onchange = (e) => {
+      kind.group.setVisible(e.target.checked);
+      kind.highlights.setVisible(e.target.checked);
+      clearSelection();
+    };
+  }
+  onToggle("show-labels", labels);
+  onToggle("show-naip", naip);
+  document.getElementById("key-live").style.borderColor = STATUS[1].color;
+  document.getElementById("key-dead").style.borderColor = STATUS[0].color;
+
+  // drag the handle to change the panel width; the map is resized to fill what is left
+  const side = document.getElementById("side");
+  const handle = document.getElementById("handle");
+  handle.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add("dragging");
+    const move = (m) => { side.style.width = `${m.clientX}px`; };
+    const stop = () => {
+      handle.classList.remove("dragging");
+      handle.removeEventListener("pointermove", move);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("lostpointercapture", stop, { once: true });
+  });
+  new ResizeObserver(() => map.updateSize()).observe(document.getElementById("map"));
+</script>
+</body>
+</html>
