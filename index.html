@@ -50,8 +50,9 @@
 <body>
 <div class="side" id="side">
   <h1>WERK Data Product Visualizer</h1>
-  <p class="note">At this stage, only 10 selected tiles are available for review. The data are provisional and remain
+  <p class="note">At this stage, 10 selected tiles are available for review. The data are provisional and remain
     subject to ongoing QA/QC.</p>
+  <label>Go to tile <select id="go"></select></label>
   <label><input type="checkbox" id="show-landcover"> WERK02 LCM: Land Cover Classification</label>
   <div id="landcover-panel" hidden>
     <div id="landcover-legend"></div>
@@ -64,7 +65,6 @@
   <label><input type="checkbox" id="show-naip" checked> NAIP 2020 imagery</label>
   <label><input type="checkbox" id="hover" checked> Show details on hover</label>
   <div class="hint">Click a tree or building to keep its details here. Press Esc or click an empty spot to let go.</div>
-  <label>Go to tile <select id="go"></select></label>
   <div id="status"></div>
 
   <h2>Selected</h2>
