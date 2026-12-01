@@ -53,10 +53,10 @@
   <p class="note">At this stage, 10 selected tiles are available for review. The data are provisional and remain
     subject to ongoing QA/QC.</p>
   <label>Go to tile <select id="go"></select></label>
-  <label><input type="checkbox" id="show-landcover"> WERK02 LCM: Land Cover Classification</label>
-  <div id="landcover-panel" hidden>
+  <label><input type="checkbox" id="show-landcover" checked> WERK02 LCM: Land Cover Classification</label>
+  <div id="landcover-panel">
     <div id="landcover-legend"></div>
-    <label>Opacity <input type="range" id="landcover-opacity" min="0" max="1" step="0.05" value="0.8"></label>
+    <label>Opacity <input type="range" id="landcover-opacity" min="0" max="1" step="0.05" value="0.1"></label>
   </div>
   <label><input type="checkbox" id="show-crowns" checked> WERK03 ITM: Tree Crowns</label>
   <div><span class="key" id="key-live"></span>Live <span class="key" id="key-dead"></span>Dead</div>
@@ -224,7 +224,7 @@
   let layers = [];                           // the layers of the tiles in view, in that order
 
   // land cover: one COG per tile, read only where it is in view and only while the layer is on
-  const landcover = new ol.layer.Group({ visible: false, opacity: 0.8 });
+  const landcover = new ol.layer.Group({ opacity: 0.1 });   // the slider starts at the same opacity
   const landcoverColors = Object.entries(LANDCOVER).flatMap(([value, c]) => [Number(value), c.color]);
   function landcoverLayer(tileName) {
     const url = new URL(`${DATA}landcover/${tileName}.tif`, location.href).href;
@@ -383,7 +383,7 @@
       if (d && d[1] !== 0) value = d[0];
     }
     landcoverValue.textContent = "Land cover: " +
-      (value === null ? (pixel ? "no data" : "–") : `${LANDCOVER[value]?.name ?? "unknown"} (${value})`);
+      (value === null ? (pixel ? "no data" : "–") : LANDCOVER[value]?.name ?? "unknown");
   }
   // select the features at this pixel; returns whether there are any
   function select(pixel, coordinate) {
