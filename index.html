@@ -3,8 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Visualizing BSM and ITM vector data at 10 WERK tiles</title>
+  <title>WERK Data Product Visualizer</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10.10.0/ol.css">
+  <!-- the GeoTIFF reader and projections: the OpenLayers browser build does not include them -->
+  <script src="https://cdn.jsdelivr.net/npm/geotiff@3.1.0-beta.0/dist-browser/geotiff.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/proj4@2.12.1/dist/proj4.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/ol@10.10.0/dist/ol.js"></script>
   <!-- reads map tiles from a PMTiles file, by range requests like the COGs -->
   <script src="https://cdn.jsdelivr.net/npm/pmtiles@4.3.0/dist/pmtiles.js"></script>
@@ -28,6 +31,12 @@
     button { margin: 8px 0; }
     .key { display: inline-block; width: 12px; height: 12px; border: 2px solid; margin: 0 4px 0 20px; vertical-align: -2px; }
     #key-building { border-color: #fff; background: rgba(128,128,128,0.7); outline: 1px solid #999; margin-left: 6px; }
+    #landcover-panel { margin: 0 0 8px 20px; font-size: 13px; }
+    #landcover-legend div { margin: 2px 0; }
+    #landcover-legend span { display: inline-block; width: 14px; height: 14px; border: 1px solid #999;
+                             margin-right: 6px; vertical-align: -3px; }
+    #landcover-panel input { width: 100%; }
+    #landcover-value { margin-bottom: 8px; }
     .hint { color: #555; font-size: 12px; margin: 0 0 8px 20px; }
     #details h3 { font-size: 14px; margin: 8px 0 2px; }
     .note { margin: 0 0 12px; padding: 6px 8px; background: #fff4ce; border-left: 3px solid #e0a800; font-size: 13px; }
@@ -40,11 +49,17 @@
 </head>
 <body>
 <div class="side" id="side">
-  <h1>Visualizing BSM and ITM vector data at 10 WERK tiles</h1>
-  <p class="note">Data are still undergoing QA/QC</p>
-  <label><input type="checkbox" id="show-crowns" checked> Tree crowns</label>
+  <h1>WERK Data Product Visualizer</h1>
+  <p class="note">At this stage, only 10 selected tiles are available for review. The data are provisional and remain
+    subject to ongoing QA/QC.</p>
+  <label><input type="checkbox" id="show-landcover"> WERK02 LCM: Land Cover Classification</label>
+  <div id="landcover-panel" hidden>
+    <div id="landcover-legend"></div>
+    <label>Opacity <input type="range" id="landcover-opacity" min="0" max="1" step="0.05" value="0.8"></label>
+  </div>
+  <label><input type="checkbox" id="show-crowns" checked> WERK03 ITM: Tree Crowns</label>
   <div><span class="key" id="key-live"></span>Live <span class="key" id="key-dead"></span>Dead</div>
-  <label><input type="checkbox" id="show-buildings" checked> Buildings <span class="key" id="key-building"></span></label>
+  <label><input type="checkbox" id="show-buildings" checked> WERK04 BSM: Building Footprint <span class="key" id="key-building"></span></label>
   <label><input type="checkbox" id="show-labels" checked> Roads and labels</label>
   <label><input type="checkbox" id="show-naip" checked> NAIP 2020 imagery</label>
   <label><input type="checkbox" id="hover" checked> Show details on hover</label>
@@ -53,27 +68,44 @@
   <div id="status"></div>
 
   <h2>Selected</h2>
+  <div id="landcover-value" hidden></div>
   <div id="details"></div>
 </div>
 <div class="handle" id="handle" title="Drag to resize"></div>
 <div id="map"></div>
 <script>
-  // where crowns/ and buildings/ are: "" = next to this page; 04_publish_page.sh puts in the Hugging Face link
+  // where crowns/, buildings/ and landcover/ are: "" = next to this page; 04_publish_page.sh puts in the Hugging Face link
   const DATA = "https://huggingface.co/datasets/djdixon2/naip-viewer-data/resolve/main/";
-  // crowns/<tile>.pmtiles and buildings/<tile>.pmtiles, made by 01_convert.sh; tiles.json lists the tiles:
+  // crowns/<tile>.pmtiles, buildings/<tile>.pmtiles and landcover/<tile>.tif, made by 01_convert.sh; tiles.json lists the tiles:
   // each one's layers, extent and starting point (longitude, latitude)
   const FIRST_TILE = "h04v05s01";          // the page opens here
   const MIN_ZOOM = 13, MAX_ZOOM = 16;      // the zooms stored in the files; closer views enlarge zoom 16
   const CROWN_MIN_ZOOM = 14;               // 5.5 million crowns at zoom 13 used 3.7 GB of browser memory
   // live_status: 1 = live, 0 = dead
-  const STATUS = { 1: { name: "Live", color: "#00e640" }, 0: { name: "Dead", color: "#ff8c00" } };
+  const STATUS = { 1: { name: "Live", color: "#00e640", fill: "rgba(0,230,64,0.1)" }, 0: { name: "Dead", color: "#ff8c00" } };
   // the fields of each layer, in order; every one is listed, and one with no value shows "no data" (empty values are
   // not stored)
   const CROWN_FIELDS = ["live_status", "detection_confidence_score", "crown_area_m2", "height_m_max_prior",
                         "height_m_mean_prior", "height_m_max_current", "height_m_mean_current"];
   const BUILDING_FIELDS = ["tile", "area_sqm", "lidar_year", "height_min_m", "height_max_m", "height_mean_m",
                            "height_var_m2", "volume_area_m3", "volume_integral_m3"];
+  // the land cover classes and colors stored in the files; 255 = no data
+  const LANDCOVER = {
+    0: { name: "Unclassified", color: "#000000" },
+    10: { name: "Water", color: "#466b9f" },
+    20: { name: "Impervious surface", color: "#eb0000" },
+    30: { name: "Barren", color: "#b3ac9f" },
+    40: { name: "Tree", color: "#1c5f2c" },
+    50: { name: "Shrub", color: "#ccb879" },
+    60: { name: "Herbaceous vegetation", color: "#dfdfc2" },
+  };
+  const LANDCOVER_MIN_ZOOM = 8;
 
+  // the land cover's projection, EPSG:3310 (NAD83), with the same shift to the web map as NAIP: towgs84 is the shift in
+  // naip_shift.sh, which the trees and buildings have
+  proj4.defs("EPSG:3310", "+proj=aea +lat_0=0 +lon_0=-120 +lat_1=34 +lat_2=40.5 +x_0=0 +y_0=-4000000 +ellps=GRS80 " +
+                          "+towgs84=-0.9956,1.9013,0.5215,0.025915,0.009426,0.011599,-0.00062 +units=m +no_defs");
+  ol.proj.proj4.register(proj4);
 
   // NAIP and the road and place names, from the same places as quick-viz
   const esri = (service) => new ol.layer.Tile({ source: new ol.source.XYZ({
@@ -148,8 +180,9 @@
     return zoom >= 15.5 ? 1.25 : zoom >= 14.5 ? 0.9 : 0.6;
   };
 
-  // the invisible fill lets a click find a crown from anywhere inside it, not only on its outline
-  const noFill = new ol.style.Fill({ color: "rgba(0,0,0,0)" });
+  // live crowns have a green fill, 90% transparent; the others have an invisible one, so that the mouse finds a crown
+  // from anywhere inside it, not only on its outline
+  const NO_FILL = "rgba(0,0,0,0)";
   const crownStyles = {};
   const crowns = {
     folder: "crowns",
@@ -161,9 +194,9 @@
     idRow: (tileName, id) => ["tree_id", featureId(tileName, id)],
     style: (f, resolution) => {
       const width = lineWidth(resolution);
-      const color = STATUS[f.get("live_status")]?.color ?? "#ffffff";   // white: no status
+      const { color = "#ffffff", fill = NO_FILL } = STATUS[f.get("live_status")] ?? {};   // white: no status
       return crownStyles[color + width] ??= new ol.style.Style({
-        fill: noFill, stroke: new ol.style.Stroke({ color, width }),
+        fill: new ol.style.Fill({ color: fill }), stroke: new ol.style.Stroke({ color, width }),
       });
     },
   };
@@ -190,6 +223,31 @@
   const kinds = [crowns, buildings];         // in the order the panel lists them
   let layers = [];                           // the layers of the tiles in view, in that order
 
+  // land cover: one COG per tile, read only where it is in view and only while the layer is on
+  const landcover = new ol.layer.Group({ visible: false, opacity: 0.8 });
+  const landcoverColors = Object.entries(LANDCOVER).flatMap(([value, c]) => [Number(value), c.color]);
+  function landcoverLayer(tileName) {
+    const url = new URL(`${DATA}landcover/${tileName}.tif`, location.href).href;
+    const source = new ol.source.GeoTIFF({
+      sources: [{ url, nodata: 255 }],
+      normalize: false,
+      interpolate: false,                    // classes must not be blended
+    });
+    source.on("change", () => {
+      if (source.getState() !== "error") return;
+      loadError = `${url} failed to load`;
+      showStatus();
+    });
+    const layer = new ol.layer.WebGLTile({
+      source,
+      // band 2 is 0 where there is no data
+      style: { color: ["case", ["==", ["band", 2], 0], [0, 0, 0, 0],
+                       ["match", ["band", 1], ...landcoverColors, [0, 0, 0, 0]]] },
+    });
+    layer.set("tileName", tileName);
+    return layer;
+  }
+
   // a box around each tile, to find them when zoomed out
   const box = new ol.layer.Vector({
     source: new ol.source.Vector(),
@@ -200,7 +258,7 @@
   const map = new ol.Map({
     target: "map",
     // trees are drawn over buildings
-    layers: [naip, buildings.group, crowns.group, buildings.highlights, crowns.highlights, box, labels],
+    layers: [naip, landcover, buildings.group, crowns.group, buildings.highlights, crowns.highlights, box, labels],
     view: new ol.View({ center: ol.proj.fromLonLat([-119.5, 37.3]), zoom: 6, maxZoom: 21 }),
   });
 
@@ -229,6 +287,19 @@
       }
     }
     layers.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
+
+    const open = landcover.getLayers();
+    for (const t of tiles) {
+      const want = landcover.getVisible() && t.layers.includes("landcover") &&
+                   view.getZoom() >= LANDCOVER_MIN_ZOOM && ol.extent.intersects(t.extent, shown);
+      const layer = open.getArray().find((l) => l.get("tileName") === t.tile);
+      if (want && !layer) {
+        open.push(landcoverLayer(t.tile));
+      } else if (layer && !want) {
+        open.remove(layer);
+        for (const x of [layer, layer.getSource()]) x.dispose();
+      }
+    }
   }
   const go = document.getElementById("go");
   function goTo(name) {
@@ -247,7 +318,7 @@
     for (const t of list) {
       t.extent = ol.proj.transformExtent(t.extent, "EPSG:4326", "EPSG:3857");
       box.getSource().addFeature(new ol.Feature(ol.geom.Polygon.fromExtent(t.extent)));
-      go.add(new Option(`${t.tile} (${t.layers.map((x) => (x === "crowns" ? "trees" : x)).join(", ")})`, t.tile));
+      go.add(new Option(t.tile, t.tile));
     }
     tiles = list;
     goTo(tiles.some((t) => t.tile === FIRST_TILE) ? FIRST_TILE : tiles[0]?.tile);
@@ -257,9 +328,9 @@
 
   function showStatus() {
     const zoom = map.getView().getZoom();
-    status.textContent = loadError || `Zoom ${zoom.toFixed(1)}` +
-      (zoom < MIN_ZOOM - 0.01 ? ": zoom in to a yellow box to see its trees and buildings"
-        : zoom < CROWN_MIN_ZOOM - 0.01 ? ": zoom in to see the trees" : "");
+    status.textContent = loadError ||
+      (zoom < MIN_ZOOM - 0.01 ? "Zoom in to a yellow box to see its trees and buildings"
+        : zoom < CROWN_MIN_ZOOM - 0.01 ? "Zoom in to see the trees" : "");
   }
   map.on("moveend", showStatus);
 
@@ -301,8 +372,22 @@
     }
     return [heading, table];
   }
+  // the land cover class drawn at this pixel (zoomed out, the most common class of a larger area)
+  const landcoverValue = document.getElementById("landcover-value");
+  function showLandcover(pixel) {
+    landcoverValue.hidden = !landcover.getVisible();
+    if (landcoverValue.hidden) return;
+    let value = null;
+    for (const layer of pixel ? landcover.getLayers().getArray() : []) {
+      const d = layer.getData(pixel);
+      if (d && d[1] !== 0) value = d[0];
+    }
+    landcoverValue.textContent = "Land cover: " +
+      (value === null ? (pixel ? "no data" : "–") : `${LANDCOVER[value]?.name ?? "unknown"} (${value})`);
+  }
   // select the features at this pixel; returns whether there are any
   function select(pixel, coordinate) {
+    showLandcover(pixel);
     const found = layers.map(() => new Set());   // IDs, so a feature in two map tiles is listed once
     layers.forEach((l, i) => {
       map.forEachFeatureAtPixel(pixel, (f) => { found[i].add(f.getId()); }, { layerFilter: (x) => x === l.layer });
@@ -337,6 +422,7 @@
   }
   function clearSelection() {
     pinned = false;
+    showLandcover(null);
     showSelection(layers.map(() => new Set()), false);
   }
   clearSelection();
@@ -369,9 +455,25 @@
       clearSelection();
     };
   }
+  document.getElementById("show-landcover").onchange = (e) => {
+    landcover.setVisible(e.target.checked);
+    document.getElementById("landcover-panel").hidden = !e.target.checked;
+    updateTiles();
+    if (pinned) showLandcover(null);
+    else clearSelection();
+  };
+  document.getElementById("landcover-opacity").oninput = (e) => landcover.setOpacity(Number(e.target.value));
+  for (const c of Object.values(LANDCOVER)) {
+    const row = document.createElement("div");
+    const key = document.createElement("span");
+    key.style.background = c.color;
+    row.append(key, c.name);
+    document.getElementById("landcover-legend").append(row);
+  }
   onToggle("show-labels", labels);
   onToggle("show-naip", naip);
   document.getElementById("key-live").style.borderColor = STATUS[1].color;
+  document.getElementById("key-live").style.background = STATUS[1].fill;
   document.getElementById("key-dead").style.borderColor = STATUS[0].color;
 
   // drag the handle to change the panel width; the map is resized to fill what is left
