@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Visualizing BSM and ITM vector for 2020 at ten WERK tiles</title>
+  <title>Visualizing BSM and ITM vector data at 10 WERK tiles</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10.10.0/ol.css">
   <script src="https://cdn.jsdelivr.net/npm/ol@10.10.0/dist/ol.js"></script>
   <!-- reads map tiles from a PMTiles file, by range requests like the COGs -->
@@ -30,6 +30,7 @@
     #key-building { border-color: #fff; background: rgba(128,128,128,0.7); outline: 1px solid #999; margin-left: 6px; }
     .hint { color: #555; font-size: 12px; margin: 0 0 8px 20px; }
     #details h3 { font-size: 14px; margin: 8px 0 2px; }
+    .note { margin: 0 0 12px; padding: 6px 8px; background: #fff4ce; border-left: 3px solid #e0a800; font-size: 13px; }
     h2 { font-size: 13px; margin: 16px 0 6px; text-transform: uppercase; color: #666; letter-spacing: .04em; }
     #details table { border-collapse: collapse; width: 100%; margin-bottom: 12px; }
     #details td { padding: 3px 8px 3px 0; border-bottom: 1px solid #eee; overflow-wrap: anywhere; vertical-align: top; }
@@ -39,7 +40,8 @@
 </head>
 <body>
 <div class="side" id="side">
-  <h1>Visualizing BSM and ITM vector for 2020 at ten WERK tiles</h1>
+  <h1>Visualizing BSM and ITM vector data at 10 WERK tiles</h1>
+  <p class="note">Data are still undergoing QA/QC</p>
   <label><input type="checkbox" id="show-crowns" checked> Tree crowns</label>
   <div><span class="key" id="key-live"></span>Live <span class="key" id="key-dead"></span>Dead</div>
   <label><input type="checkbox" id="show-buildings" checked> Buildings <span class="key" id="key-building"></span></label>
